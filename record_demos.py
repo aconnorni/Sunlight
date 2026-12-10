@@ -63,7 +63,7 @@ class InputTracker:
         self._lock = threading.Lock()
         self._held_keys: Set[str] = set()
         self._held_mouse: Set[str] = set()
-        self._last_pos: Tuple[float, float] | None = None
+        self._last_pos: Optional[Tuple[float, float]] = None
         self._dx: float = 0.0
         self._dy: float = 0.0
         self._recording = False
@@ -84,6 +84,9 @@ class InputTracker:
         with self._lock:
             if name == "f9":
                 self._recording = not self._recording
+                self._last_pos = None
+                self._dx = 0.0
+                self._dy = 0.0
                 state = "STARTED" if self._recording else "PAUSED"
                 print(f"\n[Sunlight::Recorder] Recording {state}")
                 return
@@ -119,7 +122,7 @@ class InputTracker:
             dy = float(y) - self._last_pos[1]
             self._last_pos = (float(x), float(y))
 
-            if abs(dx) < 500.0 and abs(dy) < 500.0 and self._recording:
+            if self._recording and abs(dx) < 500.0 and abs(dy) < 500.0 and self._recording:
                 self._dx = dx
                 self._dy = dy
             
@@ -154,6 +157,8 @@ def encode_action(held: Set[str], action_map: List[str]) -> int:
 def save_episode_chunk(
     frames: List[np.ndarray],
     actions: List[int],
+    dxs: List[float],
+    dys: List[float],
     action_labels: List[str],
     output_dir: str,
     episode_idx: int,
@@ -161,6 +166,8 @@ def save_episode_chunk(
     os.makedirs(output_dir, exist_ok=True)
     arr_frames = np.stack(frames, axis=0).astype(np.uint8)
     arr_actions = np.array(actions, dtype=np.int64)
+    arr_dx = np.array(dxs, dtype=np.float32)
+    arr_dy = np.array(dys, dtype=np.float32)
     arr_labels = np.array(action_labels, dtype=object)
 
     path = os.path.join(output_dir, f"episode_{episode_idx:04d}.npz")
@@ -168,16 +175,18 @@ def save_episode_chunk(
         path,
         frames=arr_frames,
         actions=arr_actions,
+        mouse_dx=arr_dx,
+        mouse_dy=arr_dy,
         action_labels=arr_labels
     )
     print(f"[Saved] {path} -> frames={arr_frames.shape}, actions={arr_actions.shape}")
     return path
 
 def record_gameplay(
-    monitor_region: Dict[str, int],
+    window_title: Optional[str] = "Minecraft 26.3",
     target_fps: int = 15,
     frame_size: Tuple[int, int] = (84, 84),
-    action_map: List[str] | None = None,
+    action_map: Optional[List[str]] = None,
     output_dir: str = "bc_dataset",
     max_chunk_frames: int = 1800,
 ) -> None:
@@ -185,13 +194,18 @@ def record_gameplay(
         action_map = ["w", "a", "s", "d", "space", "mouse_left"]
 
     action_labels = ["noop"] + action_map
+    region = select_window(preferred_substring=window_title)
+    
     tracker = InputTracker()
 
     kb_listener = keyboard.Listener(
         on_press=tracker.on_press,
         on_release=tracker.on_release,
     )
-    mouse_listener = mouse.Listener(on_click=tracker.on_click)
+    mouse_listener = mouse.Listener(
+        on_click=tracker.on_click,
+        on_move=tracker.on_move
+    )
     kb_listener.start()
     mouse_listener.start()
 
@@ -200,11 +214,12 @@ def record_gameplay(
 
     buf_frames: List[np.ndarray] = []
     buf_actions: List[int] = []
+    buf_dx: List[float] = []
+    buf_dy: List[float] = []
     episode_idx = 0
     was_recording = False
 
     print("Controls: [F9] Pause/Resume recording | [F10] Discard last 5s | [Esc] Quit & Save")
-    print(f"Capturing region {monitor_region} at {target_fps} FPS -> resized to {out_w}x{out_h}")
 
     try:
         with mss.mss() as sct:
@@ -216,20 +231,25 @@ def record_gameplay(
                     break
 
                 if was_recording and not recording and len(buf_frames) > 0:
-                    save_episode_chunk(buf_frames, buf_actions, action_labels, output_dir, episode_idx)
+                    save_episode_chunk(buf_frames, buf_actions, buf_dx, buf_dy, action_labels, output_dir, episode_idx)
                     episode_idx += 1
                     buf_frames.clear()
                     buf_actions.clear()
+                    buf_dx.clear()
+                    buf_dy.clear()
                 was_recording = recording
 
                 if discard and len(buf_frames) > 0:
                     drop_count = min(len(buf_frames), target_fps * 5)
                     del buf_frames[-drop_count:]
                     del buf_actions[-drop_count:]
+                    del buf_dx[-drop_count:]
+                    del buf_dy[-drop_count:]
                     print(f"[Sunlight::Recorder] Dropped {drop_count} frames. Remaining in buffer: {len(buf_frames)}")
 
                 if recording:
-                    raw = np.asarray(sct.grab(monitor_region), dtype=np.uint8)
+                    dx, dy = tracker.consume_mouse_delta()
+                    raw = np.asarray(sct.grab(region), dtype=np.uint8)
                     gray = cv2.cvtColor(raw, cv2.COLOR_BGRA2GRAY)
                     resized = cv2.resize(gray, (out_w, out_h), interpolation=cv2.INTER_AREA)
 
@@ -238,12 +258,18 @@ def record_gameplay(
 
                     buf_frames.append(resized)
                     buf_actions.append(action_id)
+                    buf_dx.append(dx)
+                    buf_dy.append(dy)
 
                     if len(buf_frames) >= max_chunk_frames:
-                        save_episode_chunk(buf_frames, buf_actions, action_labels, output_dir, episode_idx)
+                        save_episode_chunk(buf_frames, buf_actions, buf_dx, buf_dy, action_labels, output_dir, episode_idx)
                         episode_idx += 1
                         buf_frames.clear()
                         buf_actions.clear()
+                        buf_dx.clear()
+                        buf_dy.clear()
+                else:
+                    tracker.consume_mouse_delta()
 
                 elapsed = time.perf_counter() - loop_start
                 sleep_for = tick_interval - elapsed
@@ -251,15 +277,15 @@ def record_gameplay(
                     time.sleep(sleep_for)
     finally:
         if len(buf_frames) > 0:
-            save_episode_chunk(buf_frames, buf_actions, action_labels, output_dir, episode_idx)
+            save_episode_chunk(buf_frames, buf_actions, buf_dx, buf_dy, action_labels, output_dir, episode_idx)
         kb_listener.stop()
         mouse_listener.stop()
-        print("[Recorder] Clean shutdown complete.")
+        print("[Sunlight::Recorder] Clean shutdown complete.")
 
 if __name__ == "__main__":
     GAME_REGION = {"top": 100, "left": 100, "width": 1280, "height": 720}
     record_gameplay(
-        monitor_region=GAME_REGION,
+        window_title="Minecraft 26.3",
         target_fps=15,
         frame_size=(84, 84),
         action_map=["w", "a", "s", "d", "space", "mouse_left"],
