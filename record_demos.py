@@ -1,0 +1,71 @@
+from collections import deque
+from pynput import keyboard, mouse
+from typing import Dict, List, Set, Tuple
+
+import os
+import threading
+import time
+import cv2
+import mss
+import numpy as np
+
+class InputTracker:
+    """Thread-safe tracker for currently held keyboard keys and mouse buttons"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._held_keys: Set[str] = set()
+        self._held_mouse: Set[str] = set()
+        self._recording = False
+        self._discard_requested = False
+        self._stop_requested = False
+
+    @staticmethod
+    def _normalize_key(key) -> str:
+        try:
+            if hasattr(key, "char") and key.char is not None:
+                return key.char.lower()
+        except AttributeError:
+            pass
+        return str(key).replace("Key.", "").lower()
+
+    def on_press(self, key) -> None:
+        name = self._normalize_key(key)
+        with self._lock:
+            if name == "f9":
+                self._recording = not self._recording
+                state = "STARTED" if self._recording else "PAUSED"
+                print(f"\n[Sunlight::Recorder] Recording {state}")
+                return
+            if name == "f10":
+                self._discard_requested = True
+                print("\n[Sunlight::Recorder] Discarding last 5 seconds...")
+                return
+            if name == "esc":
+                self._stop_requested = True
+                print("\n[Sunlight::Recorder] Stop requested (Esc)...")
+                return
+            self._held_keys.add(name)
+
+    def on_release(self, key) -> None:
+        name = self._normalize_key(key)
+        with self._lock:
+            self._held_keys.discard(name)
+
+    def on_click(self, x: int, y: int, button, pressed: bool) -> None:
+        btn_name = f"mouse_{str(button).replace('Button', '').lower()}"
+        with self._lock:
+            if pressed:
+                self._held_mouse.add(btn_name)
+            else:
+                self._held_mouse.discard(btn_name)
+
+    def snapshot_inputs(self) -> Set[str]:
+        with self._lock:
+            return set(self._held_keys) | set(self._held_mouse)
+
+    def poll_flags(self) -> Tuple[bool, bool, bool]:
+        with self._lock:
+            discard = self._discard_requested
+            self._discard_requested = False
+            return self._recording, discard, self._stop_requested
