@@ -1,6 +1,6 @@
 from collections import deque
 from pynput import keyboard, mouse
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import os
 import threading
@@ -8,6 +8,53 @@ import time
 import cv2
 import mss
 import numpy as np
+import pygetwindow as gw
+
+def select_window(preferred_substring: Optional[str] = None) -> Dict[str, int]:
+    """List open windows with non-empty titles and return a region dict for mss"""
+    titles = [t.strip() for t in gw.getAllTitles() if t and t.strip()]
+    unique_titles = list(dict.fromkeys(titles))
+
+    if not unique_titles:
+        raise RuntimeError("No titled windows found. Open your game window first.")
+
+    if preferred_substring:
+        matches = [t for t in unique_titles if preferred_substring.lower() in t.lower()]
+        if len(matches) == 1:
+            print(f"[Sunlight::Window] Auto-selected: '{matches[0]}'")
+            return get_window_region(matches[0])
+        if len(matches) > 1:
+            unique_titles = matches
+
+    print("\nAvailable Windows:")
+    for idx, title in enumerate(unique_titles):
+        print(f"  [{idx}] {title}")
+
+    while True:
+        choice = input("\nSelect window number (or press for Enter for [0]): ").strip()
+        if choice == "":
+            chosen_title = unique_titles[0]
+            break
+        if choice.isdigit() and 0 <= int(choice) < len(unique_titles):
+            chosen_title = unique_titles[int(choice)]
+            break
+        print("Invalid selection. Enter a valid number")
+
+    print(f"[Sunlight::Window] Selected: '{chosen_title}'")
+    return get_window_region(chosen_title)
+
+def get_window_region(window_title: str) -> Dict[str, int]:
+    """Return current bounding box for a window title"""
+    wins = [w for w in gw.getWindowsWithTitle(window_title) if w.width > 0 and w.height > 0]
+    if not wins:
+        raise RuntimeError(f"Window '{window_title}' is no longer available or is minimized")
+    w = wins[0]
+    return {
+        "top": int(w.top),
+        "left": int(w.left),
+        "width": int(w.width),
+        "height": int(w.height)
+    }
 
 class InputTracker:
     """Thread-safe tracker for currently held keyboard keys and mouse buttons"""

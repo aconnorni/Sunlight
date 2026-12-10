@@ -2,4 +2,4 @@
 
 TITLE Sunlight - Project Setup
 
-pip install mss opencv-python numpy pynput
+pip install mss opencv-python numpy pynput pygetwindow
