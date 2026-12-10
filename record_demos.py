@@ -102,3 +102,96 @@ def save_episode_chunk(
     )
     print(f"[Saved] {path} -> frames={arr_frames.shape}, actions={arr_actions.shape}")
     return path
+
+def record_gameplay(
+    monitor_region: Dict[str, int],
+    target_fps: int = 15,
+    frame_size: Tuple[int, int] = (84, 84),
+    action_map: List[str] | None = None,
+    output_dir: str = "bc_dataset",
+    max_chunk_frames: int = 1800,
+) -> None:
+    if action_map is None:
+        action_map = ["w", "a", "s", "d", "space", "mouse_left"]
+
+    action_labels = ["noop"] + action_map
+    tracker = InputTracker()
+
+    kb_listener = keyboard.Listener(
+        on_press=tracker.on_press,
+        on_release=tracker.on_release,
+    )
+    mouse_listener = mouse.Listener(on_click=tracker.on_click)
+    kb_listener.start()
+    mouse_listener.start()
+
+    tick_interval = 1.0 / target_fps
+    out_w, out_h = frame_size
+
+    buf_frames: List[np.ndarray] = []
+    buf_actions: List[int] = []
+    episode_idx = 0
+    was_recording = False
+
+    print("Controls: [F9] Pause/Resume recording | [F10] Discard last 5s | [Esc] Quit & Save")
+    print(f"Capturing region {monitor_region} at {target_fps} FPS -> resized to {out_w}x{out_h}")
+
+    try:
+        with mss.mss() as sct:
+            while True:
+                loop_start = time.perf_counter()
+
+                recording, discard, stop = tracker.poll_flags()
+                if stop:
+                    break
+
+                if was_recording and not recording and len(buf_frames) > 0:
+                    save_episode_chunk(buf_frames, buf_actions, action_labels, output_dir, episode_idx)
+                    episode_idx += 1
+                    buf_frames.clear()
+                    buf_actions.clear()
+                was_recording = recording
+
+                if discard and len(buf_frames) > 0:
+                    drop_count = min(len(buf_frames), target_fps * 5)
+                    del buf_frames[-drop_count:]
+                    del buf_actions[-drop_count:]
+                    print(f"[Recorder] Dropped {drop_count} frames. Remaining in buffer: {len(buf_frames)}")
+
+                if recording:
+                    raw = np.asarray(sct.grab(monitor_region), dtype=np.uint8)
+                    gray = cv2.cvtColor(raw, cv2.COLOR_BGRA2GRAY)
+                    resized = cv2.resize(gray, (out_w, out_h), interpolation=cv2.INTER_AREA)
+
+                    held = tracker.snapshot_inputs()
+                    action_id = encode_action(held, action_map)
+
+                    buf_frames.append(resized)
+                    buf_actions.append(action_id)
+
+                    if len(buf_frames) >= max_chunk_frames:
+                        save_episode_chunk(buf_frames, buf_actions, action_labels, output_dir, episode_idx)
+                        episode_idx += 1
+                        buf_frames.clear()
+                        buf_actions.clear()
+
+                elapsed = time.perf_counter() - loop_start
+                sleep_for = tick_interval - elapsed
+                if sleep_for > 0:
+                    time.sleep(sleep_for)
+    finally:
+        if len(buf_frames) > 0:
+            save_episode_chunk(buf_frames, buf_actions, action_labels, output_dir, episode_idx)
+        kb_listener.stop()
+        mouse_listener.stop()
+        print("[Recorder] Clean shutdown complete.")
+
+if __name__ == "__main__":
+    GAME_REGION = {"top": 100, "left": 100, "width": 1280, "height": 720}
+    record_gameplay(
+        monitor_region=GAME_REGION,
+        target_fps=15,
+        frame_size=(84, 84),
+        action_map=["w", "a", "s", "d", "space", "mouse_left"],
+        output_dir="bc_dataset"
+    )
