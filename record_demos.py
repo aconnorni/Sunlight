@@ -16,6 +16,9 @@ class InputTracker:
         self._lock = threading.Lock()
         self._held_keys: Set[str] = set()
         self._held_mouse: Set[str] = set()
+        self._last_pos: Tuple[float, float] | None = None
+        self._dx: float = 0.0
+        self._dy: float = 0.0
         self._recording = False
         self._discard_requested = False
         self._stop_requested = False
@@ -60,9 +63,29 @@ class InputTracker:
             else:
                 self._held_mouse.discard(btn_name)
 
+    def on_move(self, x: float, y: float) -> None:
+        with self._lock:
+            if self._last_pos is None:
+                self._last_pos = (float(x), float(y))
+                return
+            dx = float(x) - self._last_pos[0]
+            dy = float(y) - self._last_pos[1]
+            self._last_pos = (float(x), float(y))
+
+            if abs(dx) < 500.0 and abs(dy) < 500.0 and self._recording:
+                self._dx = dx
+                self._dy = dy
+            
     def snapshot_inputs(self) -> Set[str]:
         with self._lock:
             return set(self._held_keys) | set(self._held_mouse)
+
+    def consume_mouse_delta(self) -> Tuple[float, float]:
+        with self._lock:
+            dx, dy = self._dx, self._dy
+            self._dx = 0.0
+            self._dy = 0.0
+            return dx, dy
 
     def poll_flags(self) -> Tuple[bool, bool, bool]:
         with self._lock:
@@ -156,7 +179,7 @@ def record_gameplay(
                     drop_count = min(len(buf_frames), target_fps * 5)
                     del buf_frames[-drop_count:]
                     del buf_actions[-drop_count:]
-                    print(f"[Recorder] Dropped {drop_count} frames. Remaining in buffer: {len(buf_frames)}")
+                    print(f"[Sunlight::Recorder] Dropped {drop_count} frames. Remaining in buffer: {len(buf_frames)}")
 
                 if recording:
                     raw = np.asarray(sct.grab(monitor_region), dtype=np.uint8)
