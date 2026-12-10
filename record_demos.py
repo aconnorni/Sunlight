@@ -69,3 +69,36 @@ class InputTracker:
             discard = self._discard_requested
             self._discard_requested = False
             return self._recording, discard, self._stop_requested
+
+def encode_action(held: Set[str], action_map: List[str]) -> int:
+    """
+    Maps held inputs to a single discrete action index.
+    Index 0 is reserved for 'noop' (no tracked action held).
+    Priority order matches 'action_map' if multiple tracked inputs are held.
+    """
+    for idx, token in enumerate(action_map, start=1):
+        if token in held:
+            return idx
+    return 0
+
+def save_episode_chunk(
+    frames: List[np.ndarray],
+    actions: List[int],
+    action_labels: List[str],
+    output_dir: str,
+    episode_idx: int,
+) -> str:
+    os.makedirs(output_dir, exist_ok=True)
+    arr_frames = np.stack(frames, axis=0).astype(np.uint8)
+    arr_actions = np.array(actions, dtype=np.int64)
+    arr_labels = np.array(action_labels, dtype=object)
+
+    path = os.path.join(output_dir, f"episode_{episode_idx:04d}.npz")
+    np.savez_compressed(
+        path,
+        frames=arr_frames,
+        actions=arr_actions,
+        action_labels=arr_labels
+    )
+    print(f"[Saved] {path} -> frames={arr_frames.shape}, actions={arr_actions.shape}")
+    return path
